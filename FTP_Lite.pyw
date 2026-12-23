@@ -877,6 +877,7 @@ class SiteManager(tk.Toplevel):
     """설비 추가/수정/삭제/순서 변경, 장비 찾기, 전송 설정. '적용'을 눌러야 저장되고 반영된다."""
 
     ASK_DEVICE = "그때 고르기"
+    PICKED_DEVICE = "창에서 고른 장비"
 
     def __init__(self, master, on_apply=None):
         super().__init__(master)
@@ -916,7 +917,8 @@ class SiteManager(tk.Toplevel):
         self.autonum_var = tk.BooleanVar(value=bool(cfg.get("auto_number", True)))
         self.autosend_var = tk.BooleanVar(value=bool(cfg.get("auto_send", False)))
         self.autosend_dir_var = tk.StringVar(value=str(cfg.get("auto_send_dir", "") or ""))
-        self.autosend_to_var = tk.StringVar(value=str(cfg.get("auto_send_to", "") or "") or self.ASK_DEVICE)
+        self.autosend_to_var = tk.StringVar(value={"": self.PICKED_DEVICE, "?": self.ASK_DEVICE}.get(
+            str(cfg.get("auto_send_to", "") or ""), str(cfg.get("auto_send_to", "") or "")))
         self.refresh_shown_var = tk.StringVar(value=str(cfg_seconds(cfg, "refresh_shown_sec", 1)))
         self.refresh_hidden_var = tk.StringVar(value=str(cfg_seconds(cfg, "refresh_hidden_sec", 30)))
         self.autostart_var = tk.BooleanVar(value=autostart_get())
@@ -1063,9 +1065,9 @@ class SiteManager(tk.Toplevel):
         right = self._row(au, "포스트 저장 폴더", "비워 두면 내 PC 기본 폴더")
         RoundButton(right, "찾기", self._pick_autosend, width=70).pack(side="right")
         field_entry(right, self.autosend_dir_var, width=22).pack(side="right", padx=(0, 8), ipady=4)
-        right = self._row(au, "보낼 장비", "장비가 한 대면 고르지 않아도 됩니다. '그때 고르기'는 창을 띄워 번호를 받습니다", last=True)
+        right = self._row(au, "보낼 장비", "'창에서 고른 장비'는 번호로 골라 파랗게 보이는 장비입니다. 없으면 창을 띄워 묻습니다", last=True)
         box = ttk.Combobox(right, textvariable=self.autosend_to_var, state="readonly", width=18, font=ui_font(10))
-        box.config(postcommand=lambda: box.config(values=[self.ASK_DEVICE] + [e["name"] for e in self.entries if e["name"]]))
+        box.config(postcommand=lambda: box.config(values=[self.PICKED_DEVICE, self.ASK_DEVICE] + [e["name"] for e in self.entries if e["name"]]))
         box.pack()
 
         wrap, fol = fsection(page, "폴더 패널  (설비처럼 따로 열어 두는 내 PC 폴더)")
@@ -1265,7 +1267,7 @@ class SiteManager(tk.Toplevel):
         cfg["auto_send"] = bool(self.autosend_var.get())
         cfg["auto_send_dir"] = self.autosend_dir_var.get().strip()
         to = self.autosend_to_var.get()
-        cfg["auto_send_to"] = "" if to == self.ASK_DEVICE else to
+        cfg["auto_send_to"] = {self.PICKED_DEVICE: "", self.ASK_DEVICE: "?"}.get(to, to)
         cfg["refresh_shown_sec"] = cfg_seconds({"v": self.refresh_shown_var.get()}, "v", 1)
         cfg["refresh_hidden_sec"] = cfg_seconds({"v": self.refresh_hidden_var.get()}, "v", 30)
         sites = {e["name"]: {"host": e["host"], "user": e["user"], "password": e["password"], "ftp": True}
@@ -1955,7 +1957,7 @@ def autostart_set(on):
         pass
 
 
-APP_VERSION = "1.2.0"
+APP_VERSION = "1.2.1"
 
 
 # --------------------------------------------------------------------------
@@ -3579,8 +3581,10 @@ class AutoSend:
         self.hold = set()           # 내려받는 중인 파일 (전체 경로)
         self.ready = []
         self.job = None
+        self.told = set()           # '기다리는 중'이라고 이미 알린 파일
         self._t = 0.0
         self._toast = None
+        self._shown = ""
 
     def _folder(self):
         cfg = self.tw.cfg()
@@ -3626,13 +3630,49 @@ class AutoSend:
                     self.wait.pop(p.name, None)
 
     @staticmethod
-    def _closed(path):
-        """다른 프로그램이 아직 쓰고 있으면 False."""
+    def _locked(path, mode):
+        """다른 프로그램이 잡고 있어서 그 방식(mode)으로 열 수 없으면 True."""
         try:
-            with open(path, "r+b"):
-                return True
-        except OSError as e:
-            return getattr(e, "winerror", None) not in (32, 33)
+            with open(path, mode):
+                return False
+        except PermissionError:                          # 읽기 전용 파일은 잠긴 것이 아니다
+            return mode == "rb" or os.access(path, os.W_OK)
+        except OSError:
+            return False
+
+    def _usable(self, path, age):
+        """저장이 끝나 보낼 수 있는가. 편집기가 열어 두기만 한 파일은 5초 동안 그대로면 보낸다."""
+        if not self._locked(path, "r+b"):
+            return True
+        if age >= 5 and not self._locked(path, "rb"):
+            return True
+        if path.name not in self.told:
+            self.told.add(path.name)
+            self.tw.log("자동 전송", f"{path.name}: 다른 프로그램이 열고 있어 기다리는 중")
+        return False
+
+    def target(self):
+        """보낼 장비. 정해지지 않았으면 None (창을 띄워 고르게 한다)."""
+        devs = list(self.tw.panels.values())
+        want = str(self.tw.cfg().get("auto_send_to", "") or "")
+        if len(devs) == 1:
+            return devs[0]
+        if want == "?":
+            return None
+        if want:
+            return next((p for p in devs if p.name == want), None)
+        n = self.tw.pc.target                            # 창에서 번호로 골라 둔 장비 (파란 글씨)
+        return devs[n - 1] if 0 < n <= len(devs) else None
+
+    def show_state(self):
+        if self.dir is None:
+            text = "자동 전송 꺼짐"
+        else:
+            dev = self.target()
+            text = f"자동 전송 켜짐 · {self.dir} → {dev.name if dev else '장비 고르기'}"
+        if text != self._shown:
+            self._shown = text
+            self.tw.auto_lbl.config(text=text, fg=ML["dim"] if self.dir is None else ML["blue"])
 
     def _is_nc(self, path):
         if path.suffix.lower() in self.SKIP:
@@ -3650,7 +3690,10 @@ class AutoSend:
             self.dir, self.based, self.seen, self.wait, self.ready = d, False, {}, {}, []
             if d is not None:
                 ok = d.is_dir()
-                self.tw.log("자동 전송", f"{d} 지켜보는 중" if ok else f"{d} 폴더가 없습니다", error=not ok)
+                self.tw.log("자동 전송", f"{d} 지켜보는 중 (지금 있는 파일은 보내지 않음)" if ok else f"{d} 폴더가 없습니다", error=not ok)
+        if self.dir is not None and self.tw._dirty:
+            self.tw.rebuild()                            # 숨겨진 채 설정을 바꿨어도 새 장비 목록으로
+        self.show_state()
         if self.dir is not None and now - self._t >= self.SCAN_SEC:
             self._t = now
             self._look(now)
@@ -3675,8 +3718,12 @@ class AutoSend:
             del self.wait[n]
         for name, sig in cur.items():
             path = self.dir / name
-            if self._key(path) in self.hold or (name not in self.seen and sig in gone):
-                self.seen[name] = sig                    # 내려받는 중이거나 이름만 바꾼 파일
+            if self._key(path) in self.hold:             # 장비에서 내려받는 중
+                self.seen[name] = sig
+                continue
+            if name not in self.seen and sig in gone:
+                self.seen[name] = sig
+                self.tw.log("자동 전송", f"{name}: 이름만 바뀐 파일이라 보내지 않음")
                 continue
             if self.seen.get(name) == sig:
                 self.wait.pop(name, None)
@@ -3684,11 +3731,16 @@ class AutoSend:
             w = self.wait.get(name)
             if w is None or w[0] != sig:
                 self.wait[name] = (sig, now)
-            elif now - w[1] >= self.STABLE_SEC and self._closed(path):
+            elif now - w[1] >= self.STABLE_SEC and self._usable(path, now - w[1]):
                 del self.wait[name]
+                self.told.discard(name)
                 self.seen[name] = sig
-                if self._is_nc(path) and path not in self.ready:
-                    self.ready.append(path)
+                if self._is_nc(path):
+                    self.tw.log("자동 전송", f"새 파일 {name}")
+                    if path not in self.ready:
+                        self.ready.append(path)
+                elif path.suffix.lower() not in self.SKIP:
+                    self.tw.log("자동 전송", f"{name}: NC 프로그램으로 보이지 않아 보내지 않음")
 
     def _start(self, now):
         paths = [p for p in self.ready if p.is_file()]
@@ -3698,13 +3750,14 @@ class AutoSend:
         if self.tw._dirty:
             self.tw.rebuild()
         if len(paths) > self.MAX_FILES:
+            self.tw.log("자동 전송", f"새 파일이 {len(paths)}개라 자동으로 보내지 않음")
             self._ask(paths, f"새 파일이 {len(paths)}개라 자동으로 보내지 않았습니다. 확인하고 Enter 를 누르세요")
             return
-        devs = list(self.tw.panels.values())
-        want = str(self.tw.cfg().get("auto_send_to", "") or "")
-        dev = devs[0] if len(devs) == 1 else next((p for p in devs if p.name == want), None)
+        dev = self.target()
         if dev is None:
-            self._ask(paths, "보낼 장비 번호를 누르고 Enter 를 누르세요" if devs else "등록된 설비가 없습니다")
+            text = "보낼 장비 번호를 누르고 Enter 를 누르세요" if self.tw.panels else "등록된 설비가 없습니다"
+            self.tw.log("자동 전송", text)
+            self._ask(paths, text)
             return
         if not bool(self.tw.cfg().get("keep_conn", True)) and not self.tw.winfo_viewable():
             self.tw.show()                               # 숨기면 연결을 끊는 설정: 창을 띄워 보내고, 끝나면 숨는다
@@ -3859,6 +3912,9 @@ class TransferWindow(tk.Toplevel):
         IconBtn(tb, "sun" if DARK_MODE[0] else "moon", lambda: self.monitor.set_dark(not DARK_MODE[0]),
                 bg=ML["panel3"]).pack(side="right")
         IconBtn(tb, "gear", self.open_settings, bg=ML["panel3"]).pack(side="right", padx=(0, 10))
+        self.auto_lbl = _ml_label(tb, "", F_BASE, False, ML["dim"], ML["panel3"], cursor="hand2")
+        self.auto_lbl.pack(side="left", padx=(10, 0))
+        self.auto_lbl.bind("<Button-1>", lambda _e: self.open_settings())
         self.del_srv_var = tk.BooleanVar(value=bool(self.cfg().get("del_srv_on", False)))
         self.del_pc_var = tk.BooleanVar(value=bool(self.cfg().get("del_pc_on", False)))
         for var, txt in ((self.del_pc_var, "PC 삭제"), (self.del_srv_var, "서버 삭제")):
