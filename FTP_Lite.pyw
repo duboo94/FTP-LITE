@@ -1927,7 +1927,7 @@ def autostart_set(on):
         pass
 
 
-APP_VERSION = "1.1.0"
+APP_VERSION = "1.1.1"
 
 
 # --------------------------------------------------------------------------
@@ -2253,20 +2253,38 @@ class FtpSession(threading.Thread):
             last[0] = now
             self.post("progress", (label, done, total, idx, count))
 
+    def _server_numbers(self, ftp):
+        """현재 폴더에 있는 O번호들. 목록을 못 읽으면 다시 읽고(모두 3번), 그래도 안 되면 전송을 멈춘다.
+        (빈 폴더로 잘못 알고 O0001 부터 올려 장비의 기존 프로그램을 덮어쓰지 않게)"""
+        for n in range(3):
+            if n:
+                self.post("log", f"장비 목록을 다시 읽는 중… ({n + 1}/3)")
+                self.halt.wait(1)
+            try:
+                lines, names = [], []
+                ftp.retrlines("LIST", lines.append)
+                rest = [ln for ln in lines if ln.strip() and not ln.lower().startswith("total")]
+                entries = [parse_list_line(ln) for ln in rest]
+                if rest and not any(entries):                 # LIST 모양을 못 읽으면 이름만이라도
+                    ftp.retrlines("NLST", names.append)
+                    names = [re.split(r"[/\\]", x.strip())[-1] for x in names]
+                used = {int(m.group(1)) for m in map(PROG_NAME_RE.fullmatch, names) if m}
+                for ln, e in zip(rest, entries):
+                    if e is None:                             # 못 읽은 줄에 보이는 O번호도 쓰는 번호로 본다
+                        used.update(int(x) for x in re.findall(r"(?<!\w)[oO](\d{1,5})(?!\w)", ln))
+                    elif not e.is_dir and (m := PROG_NAME_RE.fullmatch(e.name)):
+                        used.add(int(m.group(1)))
+                return used
+            except (error_perm, error_temp):                  # 연결이 끊긴 오류는 그대로 올려 다시 접속하게 한다
+                continue
+        raise LocalError("장비 목록을 읽지 못해 다음 번호를 정할 수 없습니다 — 전송하지 않았습니다. 잠시 뒤 다시 보내세요")
+
     def _auto_names(self, ftp, paths):
         """O숫자 이름이 아닌 파일은, 이 폴더(데이터 서버)의 마지막 O번호 다음 번호(O0008 …)로 이름을 정한다."""
-        lines = []
-        try:
-            ftp.retrlines("LIST", lines.append)
-        except all_errors:
-            pass
-        mx, used = 0, set()
-        for ln in lines:
-            e = parse_list_line(ln)
-            m = PROG_NAME_RE.fullmatch(e.name) if e and not e.is_dir else None
-            if m:
-                mx = max(mx, int(m.group(1)))
-                used.add(int(m.group(1)))
+        used = set()
+        if any(not is_prog_name(Path(p).name) for p in paths):    # 새 번호가 필요할 때만 서버 목록을 읽는다
+            used = self._server_numbers(ftp)
+        mx = max(used, default=0)
         for p in paths:                                       # 같이 올리는 O번호 파일의 번호는 건너뛴다 (겹침 방지)
             m = PROG_NAME_RE.fullmatch(Path(p).name)
             if m:
