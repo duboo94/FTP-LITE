@@ -1957,7 +1957,7 @@ def autostart_set(on):
         pass
 
 
-APP_VERSION = "1.2.1"
+APP_VERSION = "1.2.2"
 
 
 # --------------------------------------------------------------------------
@@ -3562,6 +3562,46 @@ class PcPanel:
 
 
 # ---------------------------------------------------------------- 파일 전송 창
+class FolderBell:
+    """폴더 안이 바뀌면 윈도우가 알려 준다. 기다리는 동안 CPU 를 쓰지 않는다. 쓸 수 없는 폴더면 ok 가 False."""
+
+    def __init__(self, path):
+        self.h = None
+        if not IS_WINDOWS:
+            return
+        try:
+            k = self.k = ctypes.WinDLL("kernel32")
+            k.FindFirstChangeNotificationW.argtypes = (ctypes.c_wchar_p, ctypes.c_int, ctypes.c_uint32)
+            k.FindFirstChangeNotificationW.restype = ctypes.c_void_p
+            k.FindNextChangeNotification.argtypes = k.FindCloseChangeNotification.argtypes = (ctypes.c_void_p,)
+            k.WaitForSingleObject.argtypes = (ctypes.c_void_p, ctypes.c_uint32)
+            k.WaitForSingleObject.restype = ctypes.c_uint32
+            h = k.FindFirstChangeNotificationW(str(path), 0, 0x1 | 0x8 | 0x10)      # 이름 · 크기 · 고친 시각
+            self.h = None if h in (None, ctypes.c_void_p(-1).value) else h
+        except (OSError, AttributeError):
+            self.h = None
+
+    @property
+    def ok(self):
+        return self.h is not None
+
+    def wait(self, sec):
+        """바뀌었으면 True."""
+        r = self.k.WaitForSingleObject(self.h, int(sec * 1000))
+        if r == 0:
+            if not self.k.FindNextChangeNotification(self.h):
+                self.close()
+            return True
+        if r != 0x102:                                   # 시간 초과가 아닌 오류 (폴더 연결이 끊김 등)
+            self.close()
+        return False
+
+    def close(self):
+        if self.h is not None:
+            self.k.FindCloseChangeNotification(self.h)
+            self.h = None
+
+
 class AutoSend:
     """포스트 폴더를 지켜보다가 새로 저장된 NC 파일을 장비로 바로 보낸다 (설정에서 켬).
     켜는 순간 이미 있던 파일은 보내지 않고, 이 프로그램이 내려받거나 복사한 파일도 보내지 않는다."""
@@ -3569,7 +3609,7 @@ class AutoSend:
             ".set", ".mcam", ".mcam-content", ".tooldb", ".stl", ".step", ".stp", ".dxf", ".dwg", ".png", ".jpg", ".bmp",
             ".xls", ".xlsx", ".csv", ".doc", ".docx", ".lnk"}
     STABLE_SEC = 1.5                # 크기·시각이 이만큼 그대로면 저장이 끝난 것으로 본다
-    SCAN_SEC = 0.5
+    SCAN_SEC = 0.7
     WAIT_SEC = 30                   # 장비가 이 안에 준비되지 않으면 보내지 않고 알린다 (나중에 갑자기 전송되지 않게)
     MAX_FILES = 5                   # 한꺼번에 이보다 많이 생기면 (폴더째 복사 등) 자동으로 보내지 않고 묻는다
 
@@ -3582,16 +3622,23 @@ class AutoSend:
         self.ready = []
         self.job = None
         self.told = set()           # '기다리는 중'이라고 이미 알린 파일
-        self._t = 0.0
+        self._res = None            # 뒤쪽 스레드가 읽은 최신 목록: (폴더, 읽기 시작한 때, {이름: (시각, 크기)})
+        self._fresh = 0.0           # 이보다 먼저 읽기 시작한 목록은 버린다 (방금 이 프로그램이 만든 파일이 빠져 있음)
+        self._halt = threading.Event()
+        self._thread = None
+        self._key_cfg = self._dir_cfg = None
         self._toast = None
         self._shown = ""
 
     def _folder(self):
         cfg = self.tw.cfg()
-        if not cfg.get("auto_send", False):
-            return None
-        d = str(cfg.get("auto_send_dir", "") or "").strip()
-        return Path(d) if d else pc_default_dir(cfg)
+        key = (bool(cfg.get("auto_send", False)), str(cfg.get("auto_send_dir", "") or "").strip(),
+               str(cfg.get("pc_dir", "") or "").strip())
+        if key != self._key_cfg:                         # 설정이 바뀐 때만 다시 정한다 (매번 디스크를 보지 않게)
+            self._key_cfg = key
+            d = key[1] or key[2]
+            self._dir_cfg = None if not key[0] else Path(d) if d else pc_default_dir(cfg)
+        return self._dir_cfg
 
     @staticmethod
     def _sig(path):
@@ -3601,17 +3648,74 @@ class AutoSend:
         except OSError:
             return None
 
-    def _scan(self):
+    IDLE_SEC = 15                   # 바뀐 것이 없어도 이만큼마다 한 번은 확인 (알림을 놓치는 네트워크 폴더 대비)
+
+    def _worker(self):
+        """폴더 읽기는 이 스레드에서만 한다 (창이 멈추지 않게). 화면은 건드리지 않는다.
+        평소에는 윈도우의 변경 알림만 기다리고, 바뀐 뒤 10초 동안과 보낼 파일을 기다리는 동안만 자주 읽는다."""
+        last, cache, bell = None, {}, None
+        active = 0.0                                     # 이때까지는 자주 읽는다
+        while not self._halt.is_set():
+            d = self.dir
+            if d != last:
+                if bell is not None:
+                    bell.close()
+                last, cache, active = d, {}, 0.0
+                bell = FolderBell(d) if d is not None else None
+            if d is None:
+                self._halt.wait(0.3)
+                continue
+            if not bell.ok:
+                bell = FolderBell(d)
+            t0 = time.monotonic()
+            try:
+                cur = self._scan(d, cache, t0)
+            except Exception:
+                cur = None
+            if cur is not None:                          # 폴더를 잠깐 못 읽는 것은 넘어간다
+                self._res = (d, t0, cur)
+            self._halt.wait(min(5.0, max(self.SCAN_SEC, (time.monotonic() - t0) * 4)))      # 느린 폴더는 더 천천히
+            if not bell.ok:
+                continue                                 # 알림을 못 쓰는 폴더: 계속 주기적으로 읽는다
+            idle = time.monotonic() + self.IDLE_SEC
+            while not self._halt.is_set() and self.dir == d and bell.ok:
+                now = time.monotonic()
+                if bell.wait(0 if now < active or self.wait else 0.4):
+                    active = time.monotonic() + 10
+                    break
+                if now < active or self.wait or now >= idle:
+                    break
+        if bell is not None:
+            bell.close()
+
+    def _scan(self, d, cache, now):
+        """{이름: (시각, 크기)}. 목록에 적힌 값이 늦게 바뀔 수 있어, 최근에 바뀐 파일만 직접 다시 확인한다."""
         out = {}
         try:
-            with os.scandir(self.dir) as it:
-                names = [x.name for x in it if x.is_file() and not _is_hidden(x)]
+            with os.scandir(d) as it:
+                for x in it:
+                    try:
+                        if not x.is_file() or _is_hidden(x):
+                            continue
+                        st = x.stat()
+                    except OSError:
+                        continue
+                    quick = (st.st_mtime_ns, st.st_size)
+                    c = cache.get(x.name)
+                    if c is None or c[0] != quick:
+                        c = cache[x.name] = [quick, now, None]
+                    if c[2] is None or now - c[1] < 10:
+                        sig = self._sig(x.path)
+                        if sig is None:
+                            continue
+                        if c[2] is not None and sig != c[2]:
+                            c[1] = now                   # 아직 쓰는 중이면 계속 직접 확인
+                        c[2] = sig
+                    out[x.name] = c[2]
         except OSError:
-            return None                                  # 폴더를 잠깐 못 읽는 것은 넘어간다
-        for n in names:                                  # scandir 의 시각은 늦게 바뀔 수 있어 파일마다 다시 읽는다
-            sig = self._sig(self.dir / n)
-            if sig:
-                out[n] = sig
+            return None
+        for n in [n for n in cache if n not in out]:
+            del cache[n]
         return out
 
     @staticmethod
@@ -3620,6 +3724,7 @@ class AutoSend:
 
     def absorb(self, *paths):
         """이 프로그램이 만든 파일은 '이미 본 것'으로 해서 자동 전송하지 않는다."""
+        self._fresh = time.monotonic()
         for p in paths:
             p = Path(p)
             self.hold.discard(self._key(p))
@@ -3694,20 +3799,22 @@ class AutoSend:
         if self.dir is not None and self.tw._dirty:
             self.tw.rebuild()                            # 숨겨진 채 설정을 바꿨어도 새 장비 목록으로
         self.show_state()
-        if self.dir is not None and now - self._t >= self.SCAN_SEC:
-            self._t = now
-            self._look(now)
+        if self.dir is not None and self._thread is None:
+            self._thread = threading.Thread(target=self._worker, name="auto-send", daemon=True)
+            self._thread.start()
+        res, self._res = self._res, None
+        if res is not None and res[0] == self.dir and res[1] > self._fresh:
+            self._look(now, res[2])
         if self.job is not None:
             self._step(now)
         elif self.ready:
             self._start(now)
 
-    def _look(self, now):
-        cur = self._scan()
-        if cur is None:
-            return
+    def _look(self, now, cur):
+        if self.based and not self.wait and cur == self.seen:
+            return                                       # 바뀐 것이 없음
         if not self.based:                               # 처음 읽은 목록은 보내지 않고 기억만 한다
-            self.seen, self.based = cur, True
+            self.seen, self.based = dict(cur), True
             return
         gone = set()
         for n in [n for n in self.seen if n not in cur]:
@@ -4585,6 +4692,7 @@ class TransferWindow(tk.Toplevel):
         self.hide() if self.winfo_viewable() else self.show()
 
     def shutdown(self):
+        self.auto._halt.set()
         self._relay_end()
         for d in self._view_dirs:
             for f in d.glob("*"):
