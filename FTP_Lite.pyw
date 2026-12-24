@@ -1109,7 +1109,7 @@ class SiteManager(tk.Toplevel):
         right = self._row(key, "보이기 / 숨기기", last=True)
         self.tw_hk_btn = RoundButton(right, self.tw_hotkey_var.get(), lambda: self._start_capture("tw"), width=150)
         self.tw_hk_btn.pack()
-        right = self._row(key, "삭제 (파일 전송 창에서만)", last=True)
+        right = self._row(key, "삭제하고 숨기기 (파일 전송 창에서만)", last=True)
         self.del_hk_btn = RoundButton(right, self.del_hotkey_var.get(), lambda: self._start_capture("del"), width=150)
         self.del_hk_btn.pack()
 
@@ -1957,7 +1957,7 @@ def autostart_set(on):
         pass
 
 
-APP_VERSION = "1.2.2"
+APP_VERSION = "1.2.3"
 
 
 # --------------------------------------------------------------------------
@@ -2349,6 +2349,7 @@ class FtpSession(threading.Thread):
                     ftp.storbinary("STOR " + dest, f, 8192, cb)
                 ok += 1
                 self.post("uploaded", str(path))
+                self.post("sent", dest)
                 self.post("log", f"{path.name} 올리기 완료" if dest == path.name else f"{path.name} → {dest} 올리기 완료")
             except OSError as e:
                 if isinstance(e, (ConnectionError, socket.timeout)) or getattr(e, "errno", None) in (10054, 10053, 104, 32):
@@ -2995,6 +2996,8 @@ class MachinePanel:
             self._dl_paths = []
         if kind == "state":
             self._state(payload[0], payload[1], payload[2])
+            if payload[0] == "off":
+                self.tw.del_step(self, False)
         elif kind == "list":
             cwd, entries = payload
             sig = (cwd, tuple((e.name, e.is_dir, e.size, e.mtime) for e in entries))
@@ -3026,6 +3029,8 @@ class MachinePanel:
                 self.tw.pc.refresh()
             self.tw.relay_step(self, op)
             self.tw.open_step(self, op)
+            if op == "delete":
+                self.tw.del_step(self, not bad)
             if op in ("upload", "download") and ok > 0 and not bad and not _view:
                 self.tw.auto_min_soon()
         elif kind == "error":
@@ -3159,7 +3164,8 @@ class MachinePanel:
             self.tw.log(self.name, f"{len(paths)}개 올리는 중…")
 
     def clear_all(self):
-        """빗자루: 이 장비의 현재 폴더 파일을 모두 지운다 (폴더가 있으면 하지 않고, 실행 중인 프로그램은 남긴다)."""
+        """빗자루: 이 장비의 현재 폴더 파일을 모두 지운다 (폴더가 있으면 하지 않고, 실행 중인 프로그램은 남긴다).
+        지우기를 시작했으면 "sent", 지울 것이 없으면 "empty", 지울 수 없으면 None."""
         if self.state != "on" or self.busy:
             self.tw.say(f"{self.name}: 지금은 지울 수 없습니다 (접속 중이 아니거나 작업 중)")
             return
@@ -3170,8 +3176,8 @@ class MachinePanel:
         kept = len(self.entries) - len(files)
         if not files:
             self.tw.say(f"{self.name}: 지울 파일이 없습니다" + (" (실행 중인 프로그램만 있음)" if kept else ""))
-            return
-        self._send("delete", [e.name for e in files])           # 확인 없이 바로 실행
+            return "empty"
+        return "sent" if self._send("delete", [e.name for e in files]) else None      # 확인 없이 바로 실행
 
     def start_download(self, files, dest, ask=True):
         """장비의 파일들을 내 PC 폴더 dest 로 내려받는다."""
@@ -3434,7 +3440,7 @@ class PcPanel:
         save_app_cfg(cfg)
 
     def clear_all(self):
-        """빗자루: 내 PC 의 현재 폴더(D:\\NCDATA) 안의 파일을 모두 지운다 (폴더가 있으면 하지 않음)."""
+        """빗자루: 내 PC 의 현재 폴더(D:\\NCDATA) 안의 파일을 모두 지운다 (폴더가 있으면 하지 않음). 남은 파일이 없으면 True."""
         try:
             items = list(self.cwd.iterdir())
         except OSError as e:
@@ -3452,6 +3458,7 @@ class PcPanel:
                 self.tw.log(self.title, f"{f.name}: 지우지 못했습니다 ({e.strerror or e})", error=True)
         self.tw.log(self.title, f"전체 삭제 {ok}개 완료")
         self.refresh()
+        return ok == len(items)
 
     def _show_target(self):
         devs = self._devices()
@@ -3917,14 +3924,14 @@ class AutoSend:
         j = self.job
         if j is None or j["dev"] is not panel or j["stage"] != "send":
             return
-        if kind == "log":
-            j["msgs"].append(payload)
+        if kind == "sent":
+            j["msgs"].append(payload)                    # 장비에 올라간 이름 (O0002)
         elif kind == "error" and payload[0] == "upload":
             self.job = None
             self.toast(f"{panel.name}: {payload[1]}", True)
         elif kind == "done" and payload[0] == "upload":
             self.job = None
-            self.toast(f"{panel.name}\n" + "\n".join(j["msgs"][:5]))
+            self.toast("\n".join(j["msgs"]))
 
     def _ask(self, paths, text):
         """창을 띄우고 그 파일을 골라 둔다. 번호 + Enter 로 보내면 된다."""
@@ -4075,6 +4082,7 @@ class TransferWindow(tk.Toplevel):
         self.bind("<F2>", lambda _e: self._key("rename"))
         self.bind("<Delete>", lambda _e: self._key("delete"))
         self.bind("<F5>", lambda _e: self._key("refresh"))
+        self._del_wait = None             # 삭제 단축키로 지우는 중인 장비들 (다 끝나면 창을 숨김)
         self._del_seqs = []
         self.bind_del_key()
         self.bind("<Control-a>", self._select_all)
@@ -4265,17 +4273,41 @@ class TransferWindow(tk.Toplevel):
         save_app_cfg(cfg)
 
     def delete_checked(self):
-        """삭제 단축키: 체크된 쪽(데이터 서버 / 내 PC)의 현재 폴더 파일을 전부 지운다."""
+        """삭제 단축키: 체크된 쪽(데이터 서버 / 내 PC)의 현재 폴더 파일을 전부 지우고 창을 숨긴다.
+        하나라도 못 지우면 이유가 보이도록 창을 그대로 둔다."""
         srv, pc = self.del_srv_var.get(), self.del_pc_var.get()
         if not (srv or pc):
             self.say("삭제 체크가 모두 꺼져 있어서 지우지 않았습니다")
             return
         self.log("삭제", "단축키: " + " · ".join(n for n, f in (("데이터 서버", srv), ("내 PC", pc)) if f) + " 전체 삭제")
+        self._del_wait, ok = set(), True
         if srv:
             for p in self.panels.values():
-                p.clear_all()
+                res = p.clear_all()
+                if res == "sent":
+                    self._del_wait.add(p)
+                ok = ok and res is not None
         if pc:
-            self.pc.clear_all()
+            ok = bool(self.pc.clear_all()) and ok
+        if not ok:
+            self._del_wait = None
+        elif not self._del_wait:
+            self._del_hide()
+
+    def del_step(self, panel, ok):
+        """단축키로 지우던 장비 하나가 끝났다. 모두 잘 끝나면 창을 숨긴다."""
+        if not self._del_wait or panel not in self._del_wait:
+            return
+        if not ok:
+            self._del_wait = None
+            return
+        self._del_wait.discard(panel)
+        if not self._del_wait:
+            self._del_hide()
+
+    def _del_hide(self):
+        self._del_wait = None
+        self.after(300, self._auto_min)
 
     def say(self, text):
         self.status.config(text=text)
@@ -4681,6 +4713,7 @@ class TransferWindow(tk.Toplevel):
     def hide(self):
         if not self.winfo_viewable():
             return
+        self._del_wait = None
         self._end_edit()
         self._save_geo()
         if not bool(self.cfg().get("keep_conn", True)):      # 기본: 숨겨도 설비 연결을 유지 (다시 열 때 바로 전송)
