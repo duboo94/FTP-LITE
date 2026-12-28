@@ -1,9 +1,9 @@
 r"""
-FTP Lite - FANUC 장비 FTP 데이터 서버 파일 전송 (간단 버전)
+NC Link - FANUC 장비 FTP 데이터 서버 파일 전송 (간단 버전)
 
 - 설비마다 FTP 로 접속해서 파일을 올리고 내려받는 창 하나만 있다 (모니터링 · 알람 · 휴대폰 연결 · 라이선스 없음)
 - 위쪽: 설비의 데이터 서버 (가로로 나란히)  /  아래쪽: 내 PC 폴더  /  끌어서 놓기로 전송
-- 시계 옆 트레이 아이콘 + 단축키(기본 Alt+F)로 보이기/숨기기, 전송이 끝나면 자동으로 숨김
+- 시계 옆 트레이 아이콘 + 단축키(기본 Alt+F)로 보이기/숨기기, 자동 전송은 창을 띄우지 않고 보냄
 - 설정 파일: %LOCALAPPDATA%\\FTP Lite\\Settings.json  (설비 목록 + 설정, 비밀번호는 암호화하지 않음)
 
 실행: 파일을 더블클릭 (.pyw 라서 콘솔 창 없이 실행, 표준 라이브러리만 사용)
@@ -48,7 +48,8 @@ def _app_dir():
         return Path.home()
 
 
-APP_FOLDER = "FTP Lite"
+APP_NAME = "NC Link"
+APP_FOLDER = "FTP Lite"               # 설정 폴더는 옛 이름 그대로 (쓰던 설정을 이어서 쓰려고)
 
 
 def _documents_dir():
@@ -883,7 +884,7 @@ class SiteManager(tk.Toplevel):
         super().__init__(master)
         self.on_apply = on_apply
         self.monitor = master
-        self.title("FTP Lite 설정")
+        self.title(f"{APP_NAME} 설정")
         self.configure(bg=C_CARD, highlightthickness=1, highlightbackground="#9a9aa2", highlightcolor="#9a9aa2")
         h = min(640, self.winfo_screenheight() - 80)
         x, y = center_on(master, 800, h)
@@ -908,13 +909,11 @@ class SiteManager(tk.Toplevel):
         self.keepalive_var = tk.StringVar(value=str(cfg_seconds(cfg, "keepalive_sec", DEFAULT_KEEPALIVE_SEC)))
         self.tw_hotkey_var = tk.StringVar(value=tw_hotkey_cfg(cfg))
         self.del_hotkey_var = tk.StringVar(value=del_hotkey_cfg(cfg))
+        self.pcdel_hotkey_var = tk.StringVar(value=pcdel_hotkey_cfg(cfg))
         self._cap_target = "tw"
         self.folder_rows = []             # 폴더 패널 설정 줄: {"frame","name","path"}
         self.ncdata_var = tk.StringVar(value=str(pc_default_dir(cfg)))
         self.editor_var = tk.StringVar(value=str(cfg.get("editor_path", "") or ""))
-        self.automin_var = tk.BooleanVar(value=bool(cfg.get("auto_min_done", True)))
-        self.keepconn_var = tk.BooleanVar(value=bool(cfg.get("keep_conn", True)))
-        self.autonum_var = tk.BooleanVar(value=bool(cfg.get("auto_number", True)))
         self.autosend_dir_var = tk.StringVar(value=str(cfg.get("auto_send_dir", "") or ""))
         self.autosend_to_var = tk.StringVar(value={"": self.PICKED_DEVICE, "?": self.ASK_DEVICE}.get(
             str(cfg.get("auto_send_to", "") or ""), str(cfg.get("auto_send_to", "") or "")))
@@ -953,8 +952,8 @@ class SiteManager(tk.Toplevel):
 
     def _snapshot(self):
         return json.dumps([[[e["name"], e["host"], e["user"], e["password"]] for e in self.entries],
-                           self.reconnect_var.get(), self.keepalive_var.get(), self.tw_hotkey_var.get(), self.del_hotkey_var.get(),
-                           self.ncdata_var.get(), self.editor_var.get(), self.automin_var.get(), self.keepconn_var.get(), self.autonum_var.get(),
+                           self.reconnect_var.get(), self.keepalive_var.get(), self.tw_hotkey_var.get(), self.del_hotkey_var.get(), self.pcdel_hotkey_var.get(),
+                           self.ncdata_var.get(), self.editor_var.get(),
                            self.refresh_shown_var.get(), self.refresh_hidden_var.get(), self.autostart_var.get(),
                            self.autosend_dir_var.get(), self.autosend_to_var.get(),
                            [[r["name"].get(), r["path"].get()] for r in self.folder_rows]],
@@ -972,7 +971,7 @@ class SiteManager(tk.Toplevel):
         foot.pack(side="bottom", fill="x", padx=22, pady=(10, 18))
         RoundButton(foot, "닫기", self.close, width=80, height=34, outer=C_CARD).pack(side="right")
         RoundButton(foot, "적용", self.apply, kind="primary", width=92, height=34, outer=C_CARD).pack(side="right", padx=8)
-        tk.Label(foot, text=f"FTP Lite  v{APP_VERSION}\n설정 파일  {DATA_PATH}", font=ui_font(8), bg=C_CARD,
+        tk.Label(foot, text=f"{APP_NAME}  v{APP_VERSION}\n설정 파일  {DATA_PATH}", font=ui_font(8), bg=C_CARD,
                  fg=C_HINT, wraplength=500, justify="left", anchor="w").pack(side="left")
 
         body = tk.Frame(self, bg=C_CARD)
@@ -1047,15 +1046,9 @@ class SiteManager(tk.Toplevel):
     def _build_misc_page(self, page):
         wrap, ftp = fsection(page, "파일 전송")
         wrap.pack(fill="x")
-        right = self._row(ftp, "내 PC 기본 폴더")
+        right = self._row(ftp, "내 PC 기본 폴더", last=True)
         RoundButton(right, "찾기", self._pick_pc, width=70).pack(side="right")
         field_entry(right, self.ncdata_var, width=22).pack(side="right", padx=(0, 8), ipady=4)
-        right = self._row(ftp, "전송이 모두 성공하면 창 자동 최소화")
-        Switch(right, self.automin_var).pack()
-        right = self._row(ftp, "창을 숨겨도 설비 연결 유지", "켜면 다시 열 때 접속을 기다리지 않습니다")
-        Switch(right, self.keepconn_var).pack()
-        right = self._row(ftp, "번호 아닌 파일명은 다음 번호로 올리기", "o1·o0005 같은 이름이 아니면 서버의 마지막 번호 다음(O0008)으로 저장", last=True)
-        Switch(right, self.autonum_var).pack()
 
         wrap, au = fsection(page, "포스트하면 바로 전송")
         wrap.pack(fill="x", pady=(10, 0))
@@ -1071,7 +1064,7 @@ class SiteManager(tk.Toplevel):
 
         wrap, fol = fsection(page, "폴더 패널  (설비처럼 따로 열어 두는 내 PC 폴더)")
         wrap.pack(fill="x", pady=(10, 0))
-        tk.Label(fol, text="파일을 끌어다 놓아 넣고, Del 키나 빗자루로 지울 수 있습니다. 적용하면 설비 오른쪽에 나타납니다.",
+        tk.Label(fol, text="파일을 끌어다 놓아 넣고, Del 키로 지울 수 있습니다. 적용하면 설비 오른쪽에 나타나고, 창 위쪽 '폴더 보기' 로 숨길 수 있습니다.",
                  font=ui_font(8), bg=C_CARD, fg=C_HINT, anchor="w", justify="left", wraplength=620).pack(anchor="w", pady=(0, 6))
         self.folder_box = tk.Frame(fol, bg=C_CARD)
         self.folder_box.pack(fill="x")
@@ -1108,9 +1101,12 @@ class SiteManager(tk.Toplevel):
         right = self._row(key, "보이기 / 숨기기", last=True)
         self.tw_hk_btn = RoundButton(right, self.tw_hotkey_var.get(), lambda: self._start_capture("tw"), width=150)
         self.tw_hk_btn.pack()
-        right = self._row(key, "삭제하고 숨기기 (파일 전송 창에서만)", last=True)
+        right = self._row(key, "서버 파일 정리", "파일 전송 창에서만. 모든 설비의 현재 폴더 파일을 묻지 않고 지우고 창을 숨깁니다", last=True)
         self.del_hk_btn = RoundButton(right, self.del_hotkey_var.get(), lambda: self._start_capture("del"), width=150)
         self.del_hk_btn.pack()
+        right = self._row(key, "PC 파일 정리", "파일 전송 창에서만. 내 PC 칸의 현재 폴더 파일을 묻지 않고 지우고 창을 숨깁니다 (백스페이스 = 사용 안 함)", last=True)
+        self.pcdel_hk_btn = RoundButton(right, self.pcdel_hotkey_var.get() or NO_HOTKEY, lambda: self._start_capture("pcdel"), width=150)
+        self.pcdel_hk_btn.pack()
 
         if sys.platform == "win32":
             wrap, boot = fsection(page, "시작")
@@ -1129,21 +1125,25 @@ class SiteManager(tk.Toplevel):
             self._end_capture()
         self._capturing = True
         self._cap_target = which
-        (self.tw_hk_btn if which == "tw" else self.del_hk_btn).config(text="키를 누르세요…")
+        self._cap()[1].config(text="키를 누르세요…")
         self.focus_set()
+
+    def _cap(self):
+        return {"tw": (self.tw_hotkey_var, self.tw_hk_btn), "del": (self.del_hotkey_var, self.del_hk_btn),
+                "pcdel": (self.pcdel_hotkey_var, self.pcdel_hk_btn)}[self._cap_target]
 
     def _end_capture(self, text=None):
         if not self._capturing:
             return
         self._capturing = False
-        var, btn = (self.tw_hotkey_var, self.tw_hk_btn) if self._cap_target == "tw" else (self.del_hotkey_var, self.del_hk_btn)
-        other = self.del_hotkey_var if self._cap_target == "tw" else self.tw_hotkey_var
-        if text and text.lower() == other.get().lower():
-            messagebox.showinfo("단축키", "숨기기 단축키와 삭제 단축키가 같을 수 없습니다.", parent=self)
+        var, btn = self._cap()
+        others = [v.get().lower() for v in (self.tw_hotkey_var, self.del_hotkey_var, self.pcdel_hotkey_var) if v is not var]
+        if text and text.lower() in others:
+            messagebox.showinfo("단축키", "다른 단축키와 같을 수 없습니다.", parent=self)
             text = None
         if text:
             var.set(text)
-        btn.config(text=var.get())
+        btn.config(text=var.get() or NO_HOTKEY)
 
     def _on_key(self, e):
         if not self._capturing:
@@ -1151,6 +1151,10 @@ class SiteManager(tk.Toplevel):
         ks = e.keysym
         if ks.startswith(("Control", "Shift", "Alt", "Meta", "Super", "Win", "Caps", "Num", "ISO", "Hyper")):
             return                                              # 수정키만 누른 상태는 기다린다
+        if ks == "BackSpace" and self._cap_target == "pcdel":
+            self.pcdel_hotkey_var.set("")
+            self._end_capture()
+            return
         alt = 0x20000 if sys.platform == "win32" else 0x8
         mods = (["Ctrl"] if e.state & 4 else []) + (["Alt"] if e.state & alt else []) + \
                (["Shift"] if e.state & 1 else [])
@@ -1254,15 +1258,18 @@ class SiteManager(tk.Toplevel):
         cfg = load_app_cfg()
         cfg["reconnect_sec"] = cfg_seconds({"v": self.reconnect_var.get()}, "v", DEFAULT_RECONNECT_SEC)
         cfg["keepalive_sec"] = cfg_seconds({"v": self.keepalive_var.get()}, "v", DEFAULT_KEEPALIVE_SEC)
+        before = cfg.get("folders") or []
         cfg["folders"] = [{"name": r["name"].get().strip(), "path": r["path"].get().strip()}
                           for r in self.folder_rows if r["path"].get().strip()]
+        if cfg["folders"] != before:
+            cfg["show_folders"] = True                     # 폴더를 새로 추가했는데 숨겨져 있으면 안 보이므로
         cfg["tw_hotkey"] = self.tw_hotkey_var.get()
         cfg["del_hotkey"] = self.del_hotkey_var.get()
+        cfg["pcdel_hotkey"] = self.pcdel_hotkey_var.get()
         cfg["pc_dir"] = self.ncdata_var.get().strip()
         cfg["editor_path"] = self.editor_var.get().strip()
-        cfg["auto_min_done"] = bool(self.automin_var.get())
-        cfg["keep_conn"] = bool(self.keepconn_var.get())
-        cfg["auto_number"] = bool(self.autonum_var.get())
+        for k in ("keep_conn", "auto_number", "auto_min_done", "del_srv_on", "del_pc_on"):          # 없어진 설정
+            cfg.pop(k, None)
         cfg["auto_send_dir"] = self.autosend_dir_var.get().strip()
         to = self.autosend_to_var.get()
         cfg["auto_send_to"] = {self.PICKED_DEVICE: "", self.ASK_DEVICE: "?"}.get(to, to)
@@ -1905,7 +1912,7 @@ class TrayIcon:
 # 윈도우 시작 시 자동 실행 (현재 사용자 시작 프로그램 레지스트리)
 # --------------------------------------------------------------------------
 AUTOSTART_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
-AUTOSTART_NAME = "FTP Lite"
+AUTOSTART_NAME = APP_NAME
 
 
 def _autostart_command():
@@ -1927,12 +1934,14 @@ def autostart_get():
         return True
     except OSError:
         pass
-    try:                                    # 옛 이름("NC Monitor")으로 등록돼 있으면 새 이름으로 옮긴다
+    if not getattr(sys, "frozen", False):
+        return False
+    try:                                    # 옛 이름("FTP Lite")으로 등록돼 있으면 새 이름 · 이 EXE 로 옮긴다
         import winreg
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, AUTOSTART_KEY, 0, winreg.KEY_READ | winreg.KEY_SET_VALUE) as k:
-            winreg.QueryValueEx(k, "NC Monitor")
+            winreg.QueryValueEx(k, "FTP Lite")
             winreg.SetValueEx(k, AUTOSTART_NAME, 0, winreg.REG_SZ, _autostart_command())
-            winreg.DeleteValue(k, "NC Monitor")
+            winreg.DeleteValue(k, "FTP Lite")
         return True
     except OSError:
         return False
@@ -1955,7 +1964,7 @@ def autostart_set(on):
         pass
 
 
-APP_VERSION = "1.2.4"
+APP_VERSION = "1.3.0"
 
 
 # --------------------------------------------------------------------------
@@ -1980,6 +1989,7 @@ def cfg_seconds(cfg, key, default, low=1, high=3600):
 # ==========================================================================
 DEFAULT_TW_HOTKEY = "Alt+F"
 DEFAULT_DEL_HOTKEY = "Alt+G"
+NO_HOTKEY = "사용 안 함"
 
 # M-Link 테마표 (라이트) - 글자 크기 9pt / 이름 10pt 굵게 / 갱신 시각 8pt, 모서리 패널 8px · 버튼·입력칸 6px
 ML_LIGHT = dict(bg="#eef1f5", panel="#ffffff", panel2="#f5f7fa", panel3="#e9edf3", line="#dde3ea", line2="#c5cedb",
@@ -2018,6 +2028,12 @@ def work_area(win):
 def del_hotkey_cfg(cfg):
     h = str(cfg.get("del_hotkey", DEFAULT_DEL_HOTKEY))
     return h if parse_hotkey(h) else DEFAULT_DEL_HOTKEY
+
+
+def pcdel_hotkey_cfg(cfg):
+    """PC 파일 정리 단축키. 정하기 전에는 없음 (묻지 않고 지우므로 직접 정하게 한다)."""
+    h = str(cfg.get("pcdel_hotkey", "") or "")
+    return h if parse_hotkey(h) else ""
 
 
 def tw_hotkey_cfg(cfg):
@@ -2535,18 +2551,17 @@ def render_icon(master, shapes, W, H, bg, S=4):
     return img
 
 
-class PillToggle(tk.Canvas):
-    """알약 모양 켜고 끄는 버튼: 아이콘 + 글자. 켜면 색 테두리·연한 배경·굵은 글씨 (휴지통 = 빨강, 보내기 화살표 = 파랑)."""
-    RED = "#ff3b30"
+class BarSwitch(tk.Canvas):
+    """파일 전송 창의 스위치 + 글자 (BooleanVar 와 연결). 누르면 바로 켜지고 꺼진다."""
+    CACHE = {}
+    H = 28
 
-    def __init__(self, master, text, variable, command=None, icon="trash"):
-        self.icon = icon
-        self.color = self.RED if icon == "trash" else ML["blue"]
+    def __init__(self, master, text, variable, command=None, bg=None):
         self.var, self._cmd, self._text = variable, command, text
-        self._f_off, self._f_on = ui_font(F_BASE, False), ui_font(F_BASE, True)
-        wid = max(tkfont.Font(font=self._f_off).measure(text), tkfont.Font(font=self._f_on).measure(text))
-        self.W, self.H = int(wid) + 46, 28
-        super().__init__(master, width=self.W, height=self.H, bg=ML["panel"], highlightthickness=0, bd=0, cursor="hand2")
+        self._bg = bg or ML["panel"]
+        self._font = ui_font(F_BASE, False)
+        self.W = 42 + int(tkfont.Font(font=self._font).measure(text)) + 8
+        super().__init__(master, width=self.W, height=self.H, bg=self._bg, highlightthickness=0, bd=0, cursor="hand2")
         self.bind("<Button-1>", self._click)
         self.var.trace_add("write", lambda *_: self._draw())
         self._draw()
@@ -2557,26 +2572,19 @@ class PillToggle(tk.Canvas):
             self._cmd()
 
     def _draw(self):
-        c = self
+        on, cy = bool(self.var.get()), self.H / 2
+        key = (on, self._bg, DARK_MODE[0])
         try:
-            c.delete("all")
+            img = BarSwitch.CACHE.get(key)
+            if img is None:
+                img = BarSwitch.CACHE[key] = render_icon(self, [
+                    ("line", 15, cy, 28, cy, 15, ML["blue"] if on else ML["gray"]),
+                    ("circle", 28 if on else 15, cy, 5.6, "#ffffff")], 40, self.H, self._bg)
+            self.delete("all")
+            self.create_image(0, 0, image=img, anchor="nw")
+            self.create_text(42, cy, text=self._text, anchor="w", font=self._font, fill=ML["text"] if on else ML["dim"])
         except tk.TclError:
-            return
-        on = bool(self.var.get())
-        edge = self.color if on else ML["dim"]
-        ink = self.color if on else ML["muted"]
-        fill = _mix(ML["panel"], self.color, 0.14 if not DARK_MODE[0] else 0.22) if on else ML["panel"]
-        c.create_polygon(rr_points(1, 1, self.W - 1, self.H - 1, 13), smooth=True, fill=fill, outline=edge, width=1.4)
-        x, y = 17, self.H / 2
-        if self.icon == "trash":
-            c.create_line(x - 5, y - 4, x + 5, y - 4, fill=ink, width=1.6, capstyle="round")
-            c.create_line(x - 1.5, y - 6, x + 1.5, y - 6, fill=ink, width=1.6, capstyle="round")
-            c.create_polygon(x - 4, y - 2, x + 4, y - 2, x + 3.2, y + 6, x - 3.2, y + 6, fill="", outline=ink, width=1.4)
-        else:                                                    # 위로 보내기 화살표
-            c.create_line(x, y + 3, x, y - 6, fill=ink, width=1.6, capstyle="round")
-            c.create_line(x - 4, y - 2, x, y - 6, x + 4, y - 2, fill=ink, width=1.6, capstyle="round", joinstyle="round")
-            c.create_line(x - 5, y + 6, x + 5, y + 6, fill=ink, width=1.6, capstyle="round")
-        c.create_text(30, y, text=self._text, anchor="w", font=self._f_on if on else self._f_off, fill=ink)
+            pass
 
 
 class IconBtn(tk.Canvas):
@@ -2627,14 +2635,6 @@ class IconBtn(tk.Canvas):
         import math
         cx = cy = self.W / 2
         st = 2 if self._down else (1 if self._hover else 0)
-        if self.icon == "broom":                      # 빗자루: 자루 + 부채꼴 솔
-            col = ("#8b9199", "#c3c8cf" if DARK_MODE[0] else "#4e545c", "#6f757d")[st]
-            k = self.W / 28.0
-            P = lambda x, y: (x * k, y * k)
-            return [("line", *P(22.5, 4.5), *P(14.5, 16.5), 2.4 * k, col),
-                    ("poly", [P(11.5, 15.3), P(17, 18.8), P(15.2, 27), P(4, 20)], col),
-                    ("line", *P(13.5, 18.2), *P(9.2, 24.2), 0.9 * k, self._bg),
-                    ("line", *P(15.2, 19.8), *P(12, 25.2), 0.9 * k, self._bg)]
         if self.icon == "gear":
             col = ("#9aa0a8", "#c3c8cf" if DARK_MODE[0] else "#6b7078", "#8b9199")[st]
             sh = [("ring", cx, cy, 12.4, 1.7, col)]
@@ -2934,8 +2934,6 @@ class MachinePanel:
         self.up_btn.pack(side="left", padx=(0, 6))
         self.path_lbl = _ml_label(pr, "(데이터 서버 루트)", F_BASE, False, ML["muted"])
         self.path_lbl.pack(side="left")
-        self.broom_btn = IconBtn(pr, "broom", self.clear_all, bg=ML["panel"], size=26)
-        self.broom_btn.pack(side="right")
         _ml_line(inner).pack(fill="x")
 
         # 아래 줄: 개수 + 갱신 시각
@@ -3156,20 +3154,19 @@ class MachinePanel:
             self.tw.say("올릴 파일이 없습니다 (폴더는 올리지 않습니다)")
             return
         exist = {e.name.casefold() for e in self.entries}
-        auto = bool(self.tw.cfg().get("auto_number", True))
-        clash = [p for p in paths if (is_prog_name(p.name) or not auto) and norm_prog_name(p.name).casefold() in exist]
+        clash = [p for p in paths if is_prog_name(p.name) and norm_prog_name(p.name).casefold() in exist]
         if ask and clash and not _ask_overwrite(self.tw, "올리기", [p.name for p in clash]):
             paths = [p for p in paths if p not in clash]
         self._del_after = set()
         if paths and getattr(self.tw, "relay", None) is None and self.tw.pc.del_var.get() \
                 and all(p.parent == self.tw.pc.cwd for p in paths):
             self._del_after = {str(p) for p in paths}          # '전송 시 삭제' 체크: 올라간 파일은 내 PC 에서 지움
-        if paths and self._send("upload", paths, auto):
+        if paths and self._send("upload", paths, True):
             self.busy = True
             self.tw.log(self.name, f"{len(paths)}개 올리는 중…")
 
     def clear_all(self):
-        """빗자루: 이 장비의 현재 폴더 파일을 모두 지운다 (폴더가 있으면 하지 않고, 실행 중인 프로그램은 남긴다).
+        """서버 파일 정리: 이 장비의 현재 폴더 파일을 모두 지운다 (폴더가 있으면 하지 않고, 실행 중인 프로그램은 남긴다).
         지우기를 시작했으면 "sent", 지울 것이 없으면 "empty", 지울 수 없으면 None."""
         if self.state != "on" or self.busy:
             self.tw.say(f"{self.name}: 지금은 지울 수 없습니다 (접속 중이 아니거나 작업 중)")
@@ -3275,15 +3272,13 @@ class PcPanel:
         self.target = 0                                  # 숫자키로 고른 전송 대상 장비 번호 (0 = 없음)
         self.target_lbl = _ml_label(hd, "", F_NAME, True, ML["blue"])
         self.target_lbl.pack(side="left", padx=(10, 0))
-        self.broom_btn = IconBtn(hd, "broom", self.clear_all, bg=ML["panel"], size=26)
-        self.broom_btn.pack(side="right")
         self.del_var = tk.BooleanVar(value=(not is_folder) and bool(tw.cfg().get("del_after_send", False)))
-        self.del_pill = PillToggle(hd, "전송 후 삭제", self.del_var, self._save_del)
         self.auto_var = tk.BooleanVar(value=(not is_folder) and bool(tw.cfg().get("auto_send", False)))
-        self.auto_pill = PillToggle(hd, "자동 전송", self.auto_var, self._save_auto, icon="send")
-        if not is_folder:                                  # 폴더 패널에는 '전송 후 삭제' · '자동 전송' 이 없다
-            self.del_pill.pack(side="right", padx=(0, 8))
-            self.auto_pill.pack(side="right", padx=(0, 8))
+        if not is_folder:                                  # 폴더 패널에는 전송 설정 버튼이 없다
+            self.del_pill = BarSwitch(hd, "전송 후 삭제", self.del_var, self._save_del)
+            self.auto_pill = BarSwitch(hd, "자동 전송", self.auto_var, self._save_auto)
+            for b in (self.del_pill, self.auto_pill):
+                b.pack(side="right", padx=(6, 0))
         _ml_line(inner).pack(fill="x")
         _ml_line(inner).pack(side="bottom", fill="x")
         ft = tk.Frame(inner, bg=ML["panel"])
@@ -3453,7 +3448,7 @@ class PcPanel:
         save_app_cfg(cfg)
 
     def clear_all(self):
-        """빗자루: 내 PC 의 현재 폴더(D:\\NCDATA) 안의 파일을 모두 지운다 (폴더가 있으면 하지 않음). 남은 파일이 없으면 True."""
+        """PC 파일 정리: 내 PC 의 현재 폴더(D:\\NCDATA) 안의 파일을 모두 지운다 (폴더가 있으면 하지 않음). 남은 파일이 없으면 True."""
         try:
             items = list(self.cwd.iterdir())
         except OSError as e:
@@ -3648,7 +3643,6 @@ class AutoSend:
         self._thread = None
         self._key_cfg = self._dir_cfg = None
         self._toast = None
-        self._shown = ""
 
     def _folder(self):
         cfg = self.tw.cfg()
@@ -3789,16 +3783,6 @@ class AutoSend:
         n = self.tw.pc.target                            # 창에서 번호로 골라 둔 장비 (파란 글씨)
         return devs[n - 1] if 0 < n <= len(devs) else None
 
-    def show_state(self):
-        if self.dir is None:
-            text = "자동 전송 꺼짐"
-        else:
-            dev = self.target()
-            text = f"자동 전송 켜짐 · {self.dir} → {dev.name if dev else '장비 고르기'}"
-        if text != self._shown:
-            self._shown = text
-            self.tw.auto_lbl.config(text=text, fg=ML["dim"] if self.dir is None else ML["blue"])
-
     def _is_nc(self, path):
         if path.suffix.lower() in self.SKIP:
             return False
@@ -3818,7 +3802,6 @@ class AutoSend:
                 self.tw.log("자동 전송", f"{d} 지켜보는 중 (지금 있는 파일은 보내지 않음)" if ok else f"{d} 폴더가 없습니다", error=not ok)
         if self.dir is not None and self.tw._dirty:
             self.tw.rebuild()                            # 숨겨진 채 설정을 바꿨어도 새 장비 목록으로
-        self.show_state()
         if self.dir is not None and self._thread is None:
             self._thread = threading.Thread(target=self._worker, name="auto-send", daemon=True)
             self._thread.start()
@@ -3886,8 +3869,6 @@ class AutoSend:
             self.tw.log("자동 전송", text)
             self._ask(paths, text)
             return
-        if not bool(self.tw.cfg().get("keep_conn", True)) and not self.tw.winfo_viewable():
-            self.tw.show()                               # 숨기면 연결을 끊는 설정: 창을 띄워 보내고, 끝나면 숨는다
         dev.connect()
         self.job = {"dev": dev, "paths": paths, "t0": now, "stage": "wait", "msgs": []}
 
@@ -3924,10 +3905,9 @@ class AutoSend:
             return
         paths = [p for p in j["paths"] if p.is_file()]
         exist = {e.name.casefold() for e in dev.entries}
-        auto = bool(self.tw.cfg().get("auto_number", True))
-        if any((is_prog_name(p.name) or not auto) and norm_prog_name(p.name).casefold() in exist for p in paths) \
+        if any(is_prog_name(p.name) and norm_prog_name(p.name).casefold() in exist for p in paths) \
                 and not self.tw.winfo_viewable():
-            self.tw.show()                               # 덮어쓸지 묻는 창이 가려지지 않게
+            self.tw.pop()                                # 덮어쓸지 묻는 창이 가려지지 않게
         j["stage"] = "send"
         dev.start_upload(paths)
         if not dev.busy and self.job is j:               # 덮어쓰지 않기로 했거나 보낼 것이 없음
@@ -3949,7 +3929,7 @@ class AutoSend:
     def _ask(self, paths, text):
         """창을 띄우고 그 파일을 골라 둔다. 번호 + Enter 로 보내면 된다."""
         pc = self.tw.pc
-        self.tw.show()
+        self.tw.pop()
         pc.navigate(paths[0].parent)
         names = {p.name for p in paths}
         rows = [i for i, r in pc.rows.items() if r[0] in names]
@@ -4013,7 +3993,7 @@ class TransferWindow(tk.Toplevel):
         self._full = False
         self._prev_geo = None
         self._appwin = False
-        self.title("FTP Lite")
+        self.title(APP_NAME)
         g = monitor.app_cfg.get("tw_geom")
         try:
             x, y, w, h = (int(v) for v in g)
@@ -4031,7 +4011,7 @@ class TransferWindow(tk.Toplevel):
         tb = tk.Frame(self, bg=ML["panel3"], height=44)
         tb.pack(fill="x")
         tb.pack_propagate(False)
-        t1 = _ml_label(tb, "FTP Lite", F_NAME, True, ML["brand"], ML["panel3"])
+        t1 = _ml_label(tb, APP_NAME, F_NAME, True, ML["brand"], ML["panel3"])
         t1.pack(side="left", padx=(12, 6))
         IconBtn(tb, "close", self.hide, bg=ML["panel3"]).pack(side="right", padx=(0, 10))
         self.full_btn = IconBtn(tb, "full", self.toggle_full, bg=ML["panel3"])
@@ -4039,15 +4019,8 @@ class TransferWindow(tk.Toplevel):
         IconBtn(tb, "sun" if DARK_MODE[0] else "moon", lambda: self.monitor.set_dark(not DARK_MODE[0]),
                 bg=ML["panel3"]).pack(side="right")
         IconBtn(tb, "gear", self.open_settings, bg=ML["panel3"]).pack(side="right", padx=(0, 10))
-        self.auto_lbl = _ml_label(tb, "", F_BASE, False, ML["dim"], ML["panel3"], cursor="hand2")
-        self.auto_lbl.pack(side="left", padx=(10, 0))
-        self.auto_lbl.bind("<Button-1>", lambda _e: self.open_settings())
-        self.del_srv_var = tk.BooleanVar(value=bool(self.cfg().get("del_srv_on", False)))
-        self.del_pc_var = tk.BooleanVar(value=bool(self.cfg().get("del_pc_on", False)))
-        for var, txt in ((self.del_pc_var, "PC 삭제"), (self.del_srv_var, "서버 삭제")):
-            pill = PillToggle(tb, txt, var, self._save_del_flags)
-            pill.config(bg=ML["panel3"])
-            pill.pack(side="right", padx=(0, 8))
+        self.folder_var = tk.BooleanVar(value=bool(self.cfg().get("show_folders", True)))
+        self.folder_btn = BarSwitch(tb, "폴더 보기", self.folder_var, self._toggle_folders, bg=ML["panel3"])      # 추가한 폴더가 있을 때만 보임
         for w_ in (tb, t1):
             w_.bind("<ButtonPress-1>", self._move_start)
             w_.bind("<B1-Motion>", self._move)
@@ -4096,6 +4069,8 @@ class TransferWindow(tk.Toplevel):
         self.bind("<Delete>", lambda _e: self._key("delete"))
         self.bind("<F5>", lambda _e: self._key("refresh"))
         self._del_wait = None             # 삭제 단축키로 지우는 중인 장비들 (다 끝나면 창을 숨김)
+        self._hide_job = None
+        self._popped = False              # 자동 전송이 띄운 창인가
         self._del_seqs = []
         self.bind_del_key()
         self.bind("<Control-a>", self._select_all)
@@ -4263,49 +4238,57 @@ class TransferWindow(tk.Toplevel):
         self.logbox.config(state="disabled")
 
     def bind_del_key(self):
-        """삭제 단축키: 이 창이 보이고 키 입력을 받는 동안에만 동작한다 (숨겨져 있으면 아무 일도 없음)."""
+        """정리 단축키 (서버 · PC): 이 창이 보이고 키 입력을 받는 동안에만 동작한다 (숨겨져 있으면 아무 일도 없음)."""
         for q in self._del_seqs:
             self.unbind(q)
         self._del_seqs = []
-        seq = hotkey_tk_sequence(self.monitor.del_hotkey)
-        if not seq:
-            return
-        for q in {seq, seq[:-2] + seq[-2].upper() + ">" if len(seq) > 3 and seq[-2].isalpha() else seq}:
-            self.bind(q, self._del_key_event)
-            self._del_seqs.append(q)
+        for key, run in ((del_hotkey_cfg(self.cfg()), self.clean_server), (pcdel_hotkey_cfg(self.cfg()), self.clean_pc)):
+            seq = hotkey_tk_sequence(key) if key else None
+            if not seq:
+                continue
+            for q in {seq, seq[:-2] + seq[-2].upper() + ">" if len(seq) > 3 and seq[-2].isalpha() else seq}:
+                self.bind(q, lambda _e, f=run: self._clean_key(f))
+                self._del_seqs.append(q)
 
-    def _del_key_event(self, _e=None):
+    def _clean_key(self, run):
         if self.winfo_viewable():
-            self.delete_checked()
+            run()
         return "break"
 
-    def _save_del_flags(self):
+    def _toggle_folders(self):
         cfg = self.cfg()
-        cfg["del_srv_on"] = bool(self.del_srv_var.get())
-        cfg["del_pc_on"] = bool(self.del_pc_var.get())
+        cfg["show_folders"] = bool(self.folder_var.get())
         save_app_cfg(cfg)
+        self.rebuild()
+        for p in self.panels.values():
+            p.connect()
 
-    def delete_checked(self):
-        """삭제 단축키: 체크된 쪽(데이터 서버 / 내 PC)의 현재 폴더 파일을 전부 지우고 창을 숨긴다.
-        하나라도 못 지우면 이유가 보이도록 창을 그대로 둔다."""
-        srv, pc = self.del_srv_var.get(), self.del_pc_var.get()
-        if not (srv or pc):
-            self.say("삭제 체크가 모두 꺼져 있어서 지우지 않았습니다")
-            return
-        self.log("삭제", "단축키: " + " · ".join(n for n, f in (("데이터 서버", srv), ("내 PC", pc)) if f) + " 전체 삭제")
-        self._del_wait, ok = set(), True
-        if srv:
-            for p in self.panels.values():
-                res = p.clear_all()
-                if res == "sent":
-                    self._del_wait.add(p)
-                ok = ok and res is not None
-        if pc:
-            ok = bool(self.pc.clear_all()) and ok
-        if not ok:
+    def clean_server(self):
+        """모든 설비의 현재 폴더 파일을 지운다. 다 지우면 창을 숨기고, 하나라도 못 지우면 그대로 둔다."""
+        self._keep_open()
+        self.log("서버 정리", "모든 설비의 파일을 지웁니다")
+        wait, ok = set(), True
+        for p in self.panels.values():
+            res = p.clear_all()
+            if res == "sent":
+                wait.add(p)
+            ok = ok and res is not None
+        self._del_wait = wait if ok else None
+        if ok and not wait:
+            self._del_hide()
+
+    def clean_pc(self):
+        """내 PC 칸의 현재 폴더 파일을 지운다. 서버를 지우는 중이면 그것까지 끝난 뒤 숨긴다."""
+        self._keep_open()
+        if not self.pc.clear_all():
             self._del_wait = None
         elif not self._del_wait:
             self._del_hide()
+
+    def _keep_open(self):
+        if self._hide_job:
+            self.after_cancel(self._hide_job)
+            self._hide_job = None
 
     def del_step(self, panel, ok):
         """단축키로 지우던 장비 하나가 끝났다. 모두 잘 끝나면 창을 숨긴다."""
@@ -4320,7 +4303,8 @@ class TransferWindow(tk.Toplevel):
 
     def _del_hide(self):
         self._del_wait = None
-        self.after(300, self._auto_min)
+        self._keep_open()
+        self._hide_job = self.after(600, self._auto_min)       # 이어서 다른 정리 단축키를 누를 틈
 
     def say(self, text):
         self.status.config(text=text)
@@ -4351,6 +4335,8 @@ class TransferWindow(tk.Toplevel):
     def on_settings(self):
         """설정을 적용하면: 설비 목록은 다시 그려야 하므로 표시해 두고, 보이는 중이면 바로 다시 만든다."""
         self._dirty = True
+        self.bind_del_key()
+        self.folder_var.set(bool(self.cfg().get("show_folders", True)))
         start = self._pc_start()
         if start != self.pc.base:                      # 설정에서 내 PC 기본 폴더를 바꿨으면 그리로
             self.pc.base = start
@@ -4359,9 +4345,6 @@ class TransferWindow(tk.Toplevel):
             self.rebuild()
             for p in self.panels.values():
                 p.connect()
-        elif not bool(self.cfg().get("keep_conn", True)):        # 숨겨진 채로 '연결 유지'를 끄면 남은 연결을 끊는다
-            for p in self.panels.values():
-                p.disconnect()
 
     # ---- 목록 선택 / 끌어놓기 / 키 처리
     def all_owners(self):
@@ -4625,6 +4608,12 @@ class TransferWindow(tk.Toplevel):
     def rebuild(self):
         devices = [(n, s) for n, s in load_sites().items() if s.get("host") and s.get("ftp")]
         fdefs = self._folder_defs()
+        if fdefs:
+            self.folder_btn.pack(side="right", padx=(0, 14))
+        else:
+            self.folder_btn.pack_forget()
+        if not self.folder_var.get():
+            fdefs = []
         retry = cfg_seconds(self.cfg(), "reconnect_sec", DEFAULT_RECONNECT_SEC)
         old = {p.name: p for p in self.panels.values()}
         keep = {}
@@ -4712,9 +4701,15 @@ class TransferWindow(tk.Toplevel):
                 p.refresh()
 
     def auto_min_soon(self):
-        """전송이 끝나고 실패가 없으면 잠깐 뒤 창을 숨긴다 (설정에서 끌 수 있음)."""
-        if bool(self.cfg().get("auto_min_done", True)):
+        """자동 전송이 물어보려고 스스로 띄운 창이면, 전송이 끝난 뒤 다시 숨긴다. 사용자가 연 창은 그대로 둔다."""
+        if self._popped:
             self.after(500, self._auto_min)
+
+    def pop(self):
+        """자동 전송이 창을 띄울 때."""
+        if not self.winfo_viewable():
+            self.show()
+            self._popped = True
 
     def _auto_min(self):
         if not self.winfo_viewable() or self.relay is not None or self.pending_open is not None:
@@ -4729,9 +4724,7 @@ class TransferWindow(tk.Toplevel):
         self._del_wait = None
         self._end_edit()
         self._save_geo()
-        if not bool(self.cfg().get("keep_conn", True)):      # 기본: 숨겨도 설비 연결을 유지 (다시 열 때 바로 전송)
-            for p in self.panels.values():
-                p.disconnect()
+        self._popped = False
         self.withdraw()
 
     def toggle(self):
@@ -4800,7 +4793,7 @@ class LiteApp(tk.Tk):
 
     def __init__(self):
         super().__init__()
-        self.title("FTP_Lite")
+        self.title(APP_NAME)
         try:                                                  # 작업 표시줄 / 창 아이콘: 파란 'FTP'
             self._app_icons = [tk.PhotoImage(master=self, data=_ftp_icon_png(n)) for n in (64, 32, 16)]
             self.iconphoto(True, *self._app_icons)
@@ -4825,7 +4818,7 @@ class LiteApp(tk.Tk):
         self.events = queue.Queue()
         self.tray = None
         if IS_WINDOWS:
-            self.tray = TrayIcon(self.events, "FTP Lite", lambda: (False, False), self.tw_hotkey, None)
+            self.tray = TrayIcon(self.events, APP_NAME, lambda: (False, False), self.tw_hotkey, None)
             if not self.tray.start():
                 self.tray = None
         self._fallback_seq = None
@@ -4843,11 +4836,11 @@ class LiteApp(tk.Tk):
         import traceback
         text = "".join(traceback.format_exception(exc, val, tb))
         try:
-            (APP_DIR / "FTP_Lite_error.log").open("a", encoding="utf-8").write(time.strftime("%F %T\n") + text + "\n")
+            (APP_DIR / "NC_Link_error.log").open("a", encoding="utf-8").write(time.strftime("%F %T\n") + text + "\n")
         except OSError:
             pass
         try:
-            messagebox.showerror("FTP_Lite 오류", f"{val}\n\n자세한 내용: {APP_DIR / 'FTP_Lite_error.log'}")
+            messagebox.showerror(f"{APP_NAME} 오류", f"{val}\n\n자세한 내용: {APP_DIR / 'NC_Link_error.log'}")
         except tk.TclError:
             pass
 
@@ -4900,7 +4893,7 @@ class LiteApp(tk.Tk):
         try:
             self.tw = TransferWindow(self)
         except Exception as e:
-            messagebox.showerror("FTP Lite", f"파일 전송 창을 열지 못했습니다.\n{e}", parent=self)
+            messagebox.showerror(APP_NAME, f"파일 전송 창을 열지 못했습니다.\n{e}", parent=self)
             return
         self.tw.cwd_mem = mem
         if was_vis:
@@ -4914,7 +4907,7 @@ class LiteApp(tk.Tk):
                 self.tw = TransferWindow(self)
             except Exception as e:
                 self.tw = None
-                messagebox.showerror("FTP Lite", f"파일 전송 창을 열지 못했습니다.\n{e}", parent=self)
+                messagebox.showerror(APP_NAME, f"파일 전송 창을 열지 못했습니다.\n{e}", parent=self)
                 return
         self.tw.toggle()
 
@@ -4937,7 +4930,7 @@ class LiteApp(tk.Tk):
                     self.quit_app()
                     return
                 elif isinstance(ev, tuple) and ev[0] == "error":
-                    messagebox.showwarning("FTP Lite", ev[1])
+                    messagebox.showwarning(APP_NAME, ev[1])
         except queue.Empty:
             pass
         self.after(100, self._poll_events)
@@ -4985,9 +4978,10 @@ if __name__ == "__main__":
         except Exception:
             pass
     if single_instance():
+        autostart_get()                      # 옛 이름으로 등록된 자동 실행을 새 EXE 로 옮긴다
         LiteApp().mainloop()
     elif not show_running_instance():
         _root = tk.Tk()
         _root.withdraw()
-        messagebox.showinfo("FTP Lite", "이미 실행 중입니다.\n트레이 아이콘을 누르거나 설정한 단축키(기본 Alt+F)로 창을 불러오세요.")
+        messagebox.showinfo(APP_NAME, "이미 실행 중입니다.\n트레이 아이콘을 누르거나 설정한 단축키(기본 Alt+F)로 창을 불러오세요.")
         _root.destroy()

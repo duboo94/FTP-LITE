@@ -16,11 +16,11 @@ jobs:
       - name: Build EXE files
         shell: pwsh
         run: |
-          python -m PyInstaller --onefile --noconsole --clean --icon FTP_Lite.ico --name FTP_Lite FTP_Lite.pyw
-          python -m PyInstaller --onefile --noconsole --clean --icon FTP_Lite.ico --name FTP_Lite_tmp --runtime-tmpdir "C:\ProgramData" FTP_Lite.pyw
+          python -m PyInstaller --onefile --noconsole --clean --icon FTP_Lite.ico --name NC_Link FTP_Lite.pyw
+          python -m PyInstaller --onefile --noconsole --clean --icon FTP_Lite.ico --name NC_Link_tmp --runtime-tmpdir "C:\ProgramData" FTP_Lite.pyw
       - uses: actions/upload-artifact@v4
         with:
-          name: FTP_Lite-exe
+          name: NC_Link-exe
           path: |
-            dist/FTP_Lite.exe
-            dist/FTP_Lite_tmp.exe
+            dist/NC_Link.exe
+            dist/NC_Link_tmp.exe
