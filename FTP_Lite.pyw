@@ -915,7 +915,6 @@ class SiteManager(tk.Toplevel):
         self.automin_var = tk.BooleanVar(value=bool(cfg.get("auto_min_done", True)))
         self.keepconn_var = tk.BooleanVar(value=bool(cfg.get("keep_conn", True)))
         self.autonum_var = tk.BooleanVar(value=bool(cfg.get("auto_number", True)))
-        self.autosend_var = tk.BooleanVar(value=bool(cfg.get("auto_send", False)))
         self.autosend_dir_var = tk.StringVar(value=str(cfg.get("auto_send_dir", "") or ""))
         self.autosend_to_var = tk.StringVar(value={"": self.PICKED_DEVICE, "?": self.ASK_DEVICE}.get(
             str(cfg.get("auto_send_to", "") or ""), str(cfg.get("auto_send_to", "") or "")))
@@ -957,7 +956,7 @@ class SiteManager(tk.Toplevel):
                            self.reconnect_var.get(), self.keepalive_var.get(), self.tw_hotkey_var.get(), self.del_hotkey_var.get(),
                            self.ncdata_var.get(), self.editor_var.get(), self.automin_var.get(), self.keepconn_var.get(), self.autonum_var.get(),
                            self.refresh_shown_var.get(), self.refresh_hidden_var.get(), self.autostart_var.get(),
-                           self.autosend_var.get(), self.autosend_dir_var.get(), self.autosend_to_var.get(),
+                           self.autosend_dir_var.get(), self.autosend_to_var.get(),
                            [[r["name"].get(), r["path"].get()] for r in self.folder_rows]],
                           ensure_ascii=False)
 
@@ -1060,8 +1059,8 @@ class SiteManager(tk.Toplevel):
 
         wrap, au = fsection(page, "포스트하면 바로 전송")
         wrap.pack(fill="x", pady=(10, 0))
-        right = self._row(au, "새 NC 파일이 생기면 자동 전송", "아래 폴더에 새로 저장되거나 고쳐진 파일을 장비로 바로 보냅니다")
-        Switch(right, self.autosend_var).pack()
+        tk.Label(au, text="켜고 끄기는 파일 전송 창의 내 PC 줄에 있는 '자동 전송' 버튼입니다. 켜면 아래 폴더에 새로 저장된 NC 파일을 장비로 바로 보냅니다.",
+                 font=ui_font(8), bg=C_CARD, fg=C_HINT, anchor="w", justify="left", wraplength=620).pack(anchor="w", pady=(0, 6))
         right = self._row(au, "포스트 저장 폴더", "비워 두면 내 PC 기본 폴더")
         RoundButton(right, "찾기", self._pick_autosend, width=70).pack(side="right")
         field_entry(right, self.autosend_dir_var, width=22).pack(side="right", padx=(0, 8), ipady=4)
@@ -1264,7 +1263,6 @@ class SiteManager(tk.Toplevel):
         cfg["auto_min_done"] = bool(self.automin_var.get())
         cfg["keep_conn"] = bool(self.keepconn_var.get())
         cfg["auto_number"] = bool(self.autonum_var.get())
-        cfg["auto_send"] = bool(self.autosend_var.get())
         cfg["auto_send_dir"] = self.autosend_dir_var.get().strip()
         to = self.autosend_to_var.get()
         cfg["auto_send_to"] = {self.PICKED_DEVICE: "", self.ASK_DEVICE: "?"}.get(to, to)
@@ -1957,7 +1955,7 @@ def autostart_set(on):
         pass
 
 
-APP_VERSION = "1.2.3"
+APP_VERSION = "1.2.4"
 
 
 # --------------------------------------------------------------------------
@@ -2538,10 +2536,12 @@ def render_icon(master, shapes, W, H, bg, S=4):
 
 
 class PillToggle(tk.Canvas):
-    """알약 모양 켜고 끄는 버튼: 휴지통 아이콘 + 글자. 켜면 빨간 테두리·연한 빨강 배경·굵은 글씨."""
+    """알약 모양 켜고 끄는 버튼: 아이콘 + 글자. 켜면 색 테두리·연한 배경·굵은 글씨 (휴지통 = 빨강, 보내기 화살표 = 파랑)."""
     RED = "#ff3b30"
 
-    def __init__(self, master, text, variable, command=None):
+    def __init__(self, master, text, variable, command=None, icon="trash"):
+        self.icon = icon
+        self.color = self.RED if icon == "trash" else ML["blue"]
         self.var, self._cmd, self._text = variable, command, text
         self._f_off, self._f_on = ui_font(F_BASE, False), ui_font(F_BASE, True)
         wid = max(tkfont.Font(font=self._f_off).measure(text), tkfont.Font(font=self._f_on).measure(text))
@@ -2563,14 +2563,19 @@ class PillToggle(tk.Canvas):
         except tk.TclError:
             return
         on = bool(self.var.get())
-        edge = self.RED if on else ML["dim"]
-        ink = self.RED if on else ML["muted"]
-        fill = _mix(ML["panel"], self.RED, 0.14 if not DARK_MODE[0] else 0.22) if on else ML["panel"]
+        edge = self.color if on else ML["dim"]
+        ink = self.color if on else ML["muted"]
+        fill = _mix(ML["panel"], self.color, 0.14 if not DARK_MODE[0] else 0.22) if on else ML["panel"]
         c.create_polygon(rr_points(1, 1, self.W - 1, self.H - 1, 13), smooth=True, fill=fill, outline=edge, width=1.4)
-        x, y = 17, self.H / 2                                    # 휴지통 아이콘
-        c.create_line(x - 5, y - 4, x + 5, y - 4, fill=ink, width=1.6, capstyle="round")
-        c.create_line(x - 1.5, y - 6, x + 1.5, y - 6, fill=ink, width=1.6, capstyle="round")
-        c.create_polygon(x - 4, y - 2, x + 4, y - 2, x + 3.2, y + 6, x - 3.2, y + 6, fill="", outline=ink, width=1.4)
+        x, y = 17, self.H / 2
+        if self.icon == "trash":
+            c.create_line(x - 5, y - 4, x + 5, y - 4, fill=ink, width=1.6, capstyle="round")
+            c.create_line(x - 1.5, y - 6, x + 1.5, y - 6, fill=ink, width=1.6, capstyle="round")
+            c.create_polygon(x - 4, y - 2, x + 4, y - 2, x + 3.2, y + 6, x - 3.2, y + 6, fill="", outline=ink, width=1.4)
+        else:                                                    # 위로 보내기 화살표
+            c.create_line(x, y + 3, x, y - 6, fill=ink, width=1.6, capstyle="round")
+            c.create_line(x - 4, y - 2, x, y - 6, x + 4, y - 2, fill=ink, width=1.6, capstyle="round", joinstyle="round")
+            c.create_line(x - 5, y + 6, x + 5, y + 6, fill=ink, width=1.6, capstyle="round")
         c.create_text(30, y, text=self._text, anchor="w", font=self._f_on if on else self._f_off, fill=ink)
 
 
@@ -3274,8 +3279,11 @@ class PcPanel:
         self.broom_btn.pack(side="right")
         self.del_var = tk.BooleanVar(value=(not is_folder) and bool(tw.cfg().get("del_after_send", False)))
         self.del_pill = PillToggle(hd, "전송 후 삭제", self.del_var, self._save_del)
-        if not is_folder:                                  # 폴더 패널에는 '전송 후 삭제' 가 없다
+        self.auto_var = tk.BooleanVar(value=(not is_folder) and bool(tw.cfg().get("auto_send", False)))
+        self.auto_pill = PillToggle(hd, "자동 전송", self.auto_var, self._save_auto, icon="send")
+        if not is_folder:                                  # 폴더 패널에는 '전송 후 삭제' · '자동 전송' 이 없다
             self.del_pill.pack(side="right", padx=(0, 8))
+            self.auto_pill.pack(side="right", padx=(0, 8))
         _ml_line(inner).pack(fill="x")
         _ml_line(inner).pack(side="bottom", fill="x")
         ft = tk.Frame(inner, bg=ML["panel"])
@@ -3437,6 +3445,11 @@ class PcPanel:
     def _save_del(self):
         cfg = self.tw.cfg()
         cfg["del_after_send"] = bool(self.del_var.get())
+        save_app_cfg(cfg)
+
+    def _save_auto(self):
+        cfg = self.tw.cfg()
+        cfg["auto_send"] = bool(self.auto_var.get())       # 폴더 · 보낼 장비는 설정 창에서 정한다
         save_app_cfg(cfg)
 
     def clear_all(self):
